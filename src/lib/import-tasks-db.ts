@@ -430,7 +430,7 @@ async function marketingCoverage(
  * OHNE Tenant-Präfix — bestehendes reporting-store-Muster; localStorage
  * primär, KV-Fallback; read-only, keine Migration anstossen).
  */
-async function erfolgsrechnungCoverage(
+export async function erfolgsrechnungCoverage(
   ctx: ImportTasksFetchContext,
   year: number,
   month: number,
@@ -471,7 +471,7 @@ async function erfolgsrechnungCoverage(
  * Tenant-Präfix — bestehendes Verhalten, UI weist darauf hin). Monat gilt
  * als erledigt, sobald mindestens ein Beleg für den Monat erfasst ist.
  */
-function warenrechnungenCoverage(year: number, month: number): TypeCoverage {
+export function warenrechnungenCoverage(year: number, month: number): TypeCoverage {
   const docs = loadDocumentsForMonth(year, month);
   if (docs.length === 0) return { monthDone: false };
   const lastImportAt = docs

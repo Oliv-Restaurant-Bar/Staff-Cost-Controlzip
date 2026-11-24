@@ -161,3 +161,39 @@ matching rows (Mirus, Reservationen, Rezensionen). tsc 219 = baseline.
   (Reservationen = both Foratable formats; DB Bons = Ø pro Bon vs pro Person); each opened in its target screen and showed a correct preview. Nothing imported.
 - Fix: the Sales Upload page needs «Anzahl/Umsatz + Food/Beverage» in the name, the client's files are named FA/FU/BA/BU. Those codes are now accepted (tests added).
 - Reservationen are a Beaulieu export: Oliv correctly blocks them ("Datei gehört zu Beaulieu"), Beaulieu accepts them.
+
+### Round 6 — client feedback: «I cannot see which files were imported and up to which date»
+Cause (read from the code): one «vollständig bis» date per source hid gaps; the green «✓ Übergeben» chip meant only «opened in the importer»,
+not saved; rows were named after systems, not files; the card refreshed only on a manual click; no weekly view.
+- **Weekly checklist** inside «Wöchentlich — Cockpit-Bereitschaft»: each source shows the last 4 calendar weeks (KW) as cells
+  (✓ complete · 3/5 partial · – missing · · not due yet), a «Lücken: 13.–22.11.» line, and a summary «KW 47: 1 von 8 Quellen vollständig, es fehlt noch: …».
+- A day is expected only if some daily source has data for it (closed days are not flagged); a week with no data at all expects every past day.
+  Reviews and category analysis (weekly rhythm) are complete when the week holds any data. Today never counts.
+- «vollständig bis» renamed «Daten bis» (it is the newest day with data, not a completeness promise).
+- Chips: «Bereit · Datei» (blue) and «Geöffnet, noch nicht gespeichert · Datei» (amber) — no green tick before data is saved.
+- Card refreshes by itself after a logged import run and when the tab regains focus.
+- «zuletzt importiert: Datei · Datum» on Mirus, Reservationen, Rezensionen (the sources whose log entry maps to exactly one row).
+- Code: `src/lib/import-coverage.ts` (pure, 11 tests), `loadWeeklyDaySets` in `import-freshness.ts`, `RhythmOverview.tsx`.
+  Database sources are probed with one `limit 1` query per day (28 days × 3 tables, batches of 14) — no migration. A SQL function returning
+  distinct days would be faster; swap in only if load time matters.
+- **Monthly rows** («Monatlich»): last 4 months as cells (✓ / – / · for the running month) for Kosten Buchhaltung and Warenrechnungen, plus «zuletzt erfasst»
+  for invoices. Reuses the existing import-tasks coverage (`erfolgsrechnungCoverage`, `warenrechnungenCoverage`, now exported from `import-tasks-db.ts`);
+  Warenrechnungen coverage reads the invoice documents the app already loads for a month, so it follows that existing source of truth.
+- Not done: last-file line for the daily sources (Umsatz/Gäste/Durchschnitt share one log entry) and Verkaufsdaten.
+- Verified: tsc 219 = baseline, ESLint clean on touched files, 130 related tests green; browser (Oliv, dev DB): grid, gaps, summary, last-import lines, «Bereit» chip.
+  Not exercised: the amber «Geöffnet, noch nicht gespeichert» chip, a partial cell with real data, Beaulieu.
+
+### Round 6b — request count, saved chip, end-to-end test
+- **Request count:** the weekly card's per-day probes cost ~69 requests per refresh (measured: 80 total). New SQL function
+  `import_coverage_days` (`supabase/migrations/20261123_import_coverage_days.sql`, apply manually on dev and prod) returns the days of the three
+  database sources in ONE call; without it the card falls back to the probes (remembered, so the missing function is asked for only once).
+  Focus/visibility refresh is limited to once a minute. Tests: `import-coverage-rpc.test.ts`.
+- **Chip fix found by testing:** after a successful import the chip still said «Geöffnet, noch nicht gespeichert». It now turns green
+  «✓ Gespeichert» when the import log holds a not-undone run with that file name (works for sources that log the file name: Mirus,
+  Reservationen, Rezensionen; others stay «Geöffnet» because the app cannot know).
+- **Tested in the browser (Oliv, dev):** simulated partial data (no writes): Umsatz KW46 «4/6» with gaps 13.11./15.11., closed Mondays not flagged,
+  summary «KW 47: 4 von 8»; real flow with `Feedback KW38.csv`: Bereit → open → back without saving = amber chip → import = «Daten bis» 13.09. → 18.09.
+  and «zuletzt importiert: Feedback KW38.csv» appeared without a click, chip green → undo via «Letzten Import rückgängig machen» = back to 13.09., line gone.
+  The test import was undone, dev data is as before.
+- **Other pages** (measured, same fetch counter): Cockpit 44 requests, Tagesansicht 20, Personalkosten 43; most are single-key reads
+  of `app_settings` (`kvGet`: one request per key, no batching). Not changed here — see the architecture note in the chat.
