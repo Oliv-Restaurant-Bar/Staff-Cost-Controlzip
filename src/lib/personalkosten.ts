@@ -261,7 +261,7 @@ export interface FlexTag {
   planKosten: number;
   /**
    * Effektive Ist-Kosten des Tags gemäss Ist-Quelle-Regel (nur an vergangenen
-   * Tagen > 0): 'plan' → Plan gilt als Ist; 'mirus'/'manuell' → importiertes/
+   * Tagen > 0): 'plan' → MIRUS-Ist falls vorhanden, sonst Plan; 'mirus'/'manuell' → importiertes/
    * manuelles Ist, bei fehlendem Ist Fallback auf Plan (markiert als «Ist fehlt»).
    */
   istKosten:  number;
@@ -283,7 +283,7 @@ export interface FlexKostenProTagErgebnis {
  * TAG-REGEL mit Ist-Quelle (getEffectiveIstQuelle je MA):
  *   - Künftiger/heutiger Tag (> stichtag) → PLAN.
  *   - Vergangener Tag (<= stichtag):
- *       'plan'            → Plan gilt als Ist.
+ *       'plan'            → MIRUS-Ist, falls vorhanden; sonst gilt Plan als Ist.
  *       'mirus'/'manuell' → Ist-Stunden; fehlt das Ist trotz Plan → «Ist fehlt»,
  *                           mit Plan gerechnet (NICHT still 0).
  * Pro Tag genau eine Zahl je MA — nie Plan UND Ist gleichzeitig.
@@ -334,8 +334,10 @@ export function flexKostenProTagDetail(daten: PersonalkostenDaten, opts?: { stic
       let maIstKosten = 0;
       if (istTag) {
         if (quelle === 'plan') {
-          // Plan gilt als Ist.
-          maIstKosten = zelle.planKosten;
+          // 'Plan = Ist' with MIRUS-first: real MIRUS hours win whenever they
+          // exist (also for staff with 0 plan hours); without MIRUS data the
+          // plan counts as actual (staff scheduled but not recorded in MIRUS).
+          maIstKosten = hasIst ? zelle.istKosten! : zelle.planKosten;
         } else if (hasIst) {
           // 'mirus'/'manuell' mit vorhandenem Ist.
           maIstKosten = zelle.istKosten!;

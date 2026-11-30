@@ -2377,7 +2377,7 @@ const Personalstamm = () => {
                               <SelectContent>
                                 <SelectItem value="mirus">MIRUS (importierte Ist-Stunden)</SelectItem>
                                 <SelectItem value="manuell">Manuell (nachgetragenes Ist)</SelectItem>
-                                <SelectItem value="plan">Plan = Ist</SelectItem>
+                                <SelectItem value="plan">Plan = Ist (MIRUS-Ist, falls vorhanden)</SelectItem>
                               </SelectContent>
                             </Select>
                             <p className="text-[10px] text-muted-foreground mt-0.5">
