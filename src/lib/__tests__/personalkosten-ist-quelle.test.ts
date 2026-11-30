@@ -117,6 +117,23 @@ describe('flexKostenProTagDetail — Ist-Quelle-Regel', () => {
     expect(istFehltTage).toHaveLength(0);
   });
 
+  it("'plan' mit MIRUS-Ist: echtes Ist gewinnt (auch bei 0 Plan-Stunden)", () => {
+    const emp = flexEmp('p', 'plan');
+    const daten = makeDaten([emp], {
+      plan: { [D(1)]: { p: 4 } },
+      ist: { [D(1)]: { p: 6 }, [D(2)]: { p: 5 } }, // Tag 2: Ist ohne Plan
+    });
+    const { tage, istFehltTage } = flexKostenProTagDetail(daten, { stichtag: 3 });
+    const t1 = tage.find(t => t.date === D(1))!;
+    const t2 = tage.find(t => t.date === D(2))!;
+    // Ist 6h statt Plan 4h
+    expect(t1.istKosten).toBeCloseTo(6 * t1.proMa.p.chfProStd, 0);
+    // 0 Plan-Stunden, aber MIRUS-Ist → Kosten > 0 (früher CHF 0)
+    expect(t2.istKosten).toBeCloseTo(5 * t2.proMa.p.chfProStd, 0);
+    expect(t2.istKosten).toBeGreaterThan(0);
+    expect(istFehltTage).toHaveLength(0);
+  });
+
   it("'mirus' mit vorhandenem Ist: Ist-Stunden zählen", () => {
     const emp = flexEmp('m', 'mirus');
     const daten = makeDaten([emp], {
