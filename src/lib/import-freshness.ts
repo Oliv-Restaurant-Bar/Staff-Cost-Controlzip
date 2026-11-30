@@ -289,3 +289,130 @@ export async function loadWeeklyFreshness(
     return { id: meta.id, label: meta.label, completeUntil, status, missingDays };
   });
 }
+
+// ── Day sets for the week-by-week checklist (see import-coverage.ts) ───────
+
+/** ISO days from `fromIso` to `toIso` inclusive. */
+function daysBetween(fromIso: string, toIso: string): string[] {
+  const out: string[] = [];
+  for (let d = fromIso; d <= toIso; d = shiftIso(d, 1)) out.push(d);
+  return out;
+}
+
+/** Days of a date→value record inside [fromIso, toIso] whose value counts as «has data». */
+function recordDays(
+  rec: Record<string, unknown>, fromIso: string, toIso: string, accept: (v: unknown) => boolean,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [k, v] of Object.entries(rec)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k >= fromIso && k <= toIso && accept(v)) out.add(k);
+  }
+  return out;
+}
+
+/**
+ * Per-day existence probe for the database sources: one tiny `limit 1` query per day (the tables hold many
+ * rows per day, so reading the dates in one go could exceed the row limit). Runs in small parallel batches.
+ */
+async function probeDays(
+  days: string[], hasRow: (day: string) => Promise<boolean>, batch = 14,
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < days.length; i += batch) {
+    const slice = days.slice(i, i + batch);
+    const hits = await Promise.all(slice.map(d => hasRow(d).catch(() => false)));
+    slice.forEach((d, k) => { if (hits[k]) out.add(d); });
+  }
+  return out;
+}
+
+let coverageRpcMissing = false;
+
+/** Days with data for the three database sources in one RPC call; null when the function is missing or fails. */
+async function loadDbDaysViaRpc(
+  tenantId: TenantId, fromIso: string, toIso: string,
+): Promise<Record<'verkauf' | 'mirus' | 'reservationen', Set<string>> | null> {
+  if (coverageRpcMissing) return null;
+  try {
+    const { data, error } = await (supabase as unknown as {
+      rpc(fn: string, args: Record<string, string>): Promise<{ data: Array<{ source: string; day: string }> | null; error: unknown }>;
+    }).rpc('import_coverage_days', { p_tenant: tenantId, p_from: fromIso, p_to: toIso });
+    if (error || !Array.isArray(data)) { coverageRpcMissing = true; return null; } // don't hit a missing function on every refresh
+    const out = { verkauf: new Set<string>(), mirus: new Set<string>(), reservationen: new Set<string>() };
+    for (const r of data) {
+      if (r.source === 'verkauf' || r.source === 'mirus' || r.source === 'reservationen') out[r.source].add(String(r.day).slice(0, 10));
+    }
+    return out;
+  } catch { return null; }
+}
+
+async function loadReviewDays(tenantId: TenantId, fromIso: string, toIso: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    const data = await fetchReviewsData(tenantId);
+    for (const s of data.singleReviews ?? []) {
+      const d = (s.date ?? '').slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= fromIso && d <= toIso) out.add(d);
+    }
+    // A monthly row covers its whole month (same rule as loadRezensionenUntil).
+    for (const m of data.monthlyRows ?? []) {
+      if (!/^\d{4}-\d{2}$/.test(m.month ?? '')) continue;
+      for (const d of daysBetween(fromIso, toIso)) if (d.slice(0, 7) === m.month) out.add(d);
+    }
+  } catch { /* empty set = no data */ }
+  return out;
+}
+
+async function loadCategoryDays(tenantId: TenantId, fromIso: string, toIso: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    const { loadUmsatzKategorien } = await import('@/lib/umsatz-kategorien');
+    const blob = await loadUmsatzKategorien(tenantId);
+    for (const key of Object.keys(blob.werte)) {
+      const d = key.slice(0, 10);
+      if (d >= fromIso && d <= toIso) out.add(d);
+    }
+  } catch { /* empty set = no data */ }
+  return out;
+}
+
+/**
+ * For every weekly source: the days in [fromIso, todayIso] that hold data (same data rules as the «vollständig
+ * bis» loaders above, only as a set of days instead of the newest one).
+ */
+export async function loadWeeklyDaySets(
+  tenantId: TenantId, fromIso: string, todayIso: string,
+): Promise<Record<WeeklySourceId, Set<string>>> {
+  const days = daysBetween(fromIso, todayIso);
+  // One call via the SQL function (migration 20261123_import_coverage_days.sql); null = not applied yet → per-day probes.
+  const fromDb = await loadDbDaysViaRpc(tenantId, fromIso, todayIso);
+  const [dailyBudgets, gaeste, avg, verkauf, mirus, res, rez, kat] = await Promise.all([
+    kvRecord(tenantKey(tenantId, 'dailyBudgets')),
+    kvRecord(tenantKey(tenantId, 'gaeste-daily')),
+    kvRecord(tenantKey(tenantId, 'avgcheck-daily')),
+    fromDb ? fromDb.verkauf : probeDays(days, async day => {
+      const { data } = await fromUntyped('product_sales').select('sale_date')
+        .eq('restaurant_id', tenantId).eq('sale_date', day).limit(1);
+      return !!data?.length;
+    }),
+    fromDb ? fromDb.mirus : probeDays(days, async day => {
+      let q = fromUntyped('actual_hours').select('date').gt('hours', 0).eq('date', day);
+      q = tenantId === 'beaulieu' ? q.like('employee_id', 'b-%') : q.not('employee_id', 'like', 'b-%');
+      const { data } = await q.limit(1);
+      return !!data?.length;
+    }),
+    fromDb ? fromDb.reservationen : probeDays(days, async day => {
+      const { data } = await fromUntyped('reservation_records').select('reservation_date')
+        .eq('restaurant_id', tenantId).eq('reservation_date', day).limit(1);
+      return !!data?.length;
+    }),
+    loadReviewDays(tenantId, fromIso, todayIso),
+    loadCategoryDays(tenantId, fromIso, todayIso),
+  ]);
+  return {
+    umsatz: recordDays(dailyBudgets, fromIso, todayIso, v => Number((v as Record<string, unknown>)?.actualRevenue ?? 0) > 0),
+    gaeste: recordDays(gaeste, fromIso, todayIso, v => Number(v) > 0),
+    avgcheck: recordDays(avg, fromIso, todayIso, v => Number(v) > 0),
+    verkauf, mirus, reservationen: res, rezensionen: rez, umsatzkategorien: kat,
+  };
+}

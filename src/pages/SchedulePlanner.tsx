@@ -35,7 +35,7 @@ import { loadIstDayLocks, saveIstDayLocks } from '@/lib/ist-day-locks';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { ArrowLeft, Download, Upload, Save, ChevronLeft, ChevronRight, ChevronDown, Users, Clock, AlertTriangle, CheckCircle, Copy, Printer, Calendar, CalendarDays, Eye, EyeOff, Euro, Lock, Home, Settings, Pencil, Trash2, CalendarOff, Lightbulb, BookOpen, Target, LayoutGrid, CalendarX2, Zap, MoreVertical, ArrowUpDown, Search, X, FileBarChart2, PanelLeftClose, Menu, UserPlus, CalendarClock, TriangleAlert, LogOut, User, ClipboardPaste, Wand2, Loader2, Pin, PinOff, ShieldCheck, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Download, Upload, Save, ChevronLeft, ChevronRight, ChevronDown, Users, Clock, AlertTriangle, CheckCircle, Copy, Printer, Calendar, CalendarDays, Eye, EyeOff, Euro, Lock, Home, Settings, Pencil, Trash2, CalendarOff, Lightbulb, BookOpen, Target, LayoutGrid, CalendarX2, Zap, MoreVertical, ArrowUpDown, Search, X, FileBarChart2, PanelLeftClose, Menu, UserPlus, CalendarClock, TriangleAlert, LogOut, User, ClipboardPaste, Wand2, Loader2, Pin, PinOff, ShieldCheck, RefreshCw, Send } from 'lucide-react';
 import { useRef } from 'react';
 import { Employee, Department } from '@/types/personnel';
 import { resolveZielwert, saveZielwert, loadZielwerte, ZielwertDepartment } from '@/lib/zielwerte-store';
@@ -49,6 +49,8 @@ import { EmployeeHoursSummary } from '@/components/schedule-planner/EmployeeHour
 import { ShiftLegend } from '@/components/schedule-planner/ShiftLegend';
 import { CopyWeekDialog } from '@/components/schedule-planner/CopyWeekDialog';
 import { PrintScheduleDialog } from '@/components/schedule-planner/PrintScheduleDialog';
+import { PublishScheduleDialog } from '@/components/schedule-planner/PublishScheduleDialog';
+import type { ShareDepartment } from '@/lib/schedule-publish-payload';
 import { DayDetailDialog } from '@/components/schedule-planner/DayDetailDialog';
 import { IstDayDetailDialog } from '@/components/schedule-planner/IstDayDetailDialog';
 import { ShiftConfigDialog } from '@/components/schedule-planner/ShiftConfigDialog';
@@ -106,6 +108,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatCurrency, getEmployeeDisplayName, isEmployeeActiveInMonth } from '@/lib/personnel-utils';
+import { useIncomingImportFiles } from '@/hooks/useIncomingImportFiles';
 import { useSocialCostRates } from '@/hooks/useSocialCostRates';
 import { getEffectiveHourlyRate } from '@/lib/employee-rate';
 import { socialCostFactorFromRates, EMPLOYER_COST_INFO } from '@/lib/social-costs';
@@ -305,6 +308,14 @@ const SchedulePlanner = () => {
     start2?: string; end2?: string; absenceCode?: string;
   } | null>(null);
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
+  const [publishDialogOpen, setPublishDialogOpen] = useState(false);
+  // Abteilungen, die diese Rolle veröffentlichen darf (Spiegel von
+  // schedule_share_assert_allowed in der DB — dort wird es erzwungen).
+  const allowedShareDepartments: ShareDepartment[] =
+    isAdmin || isBeaulieuManager ? ['service', 'kueche']
+    : isServiceManager ? ['service']
+    : isKuecheManager ? ['kueche']
+    : [];
   const [weeklyReportOpen, setWeeklyReportOpen] = useState(false);
   const [dayDetailDialogOpen, setDayDetailDialogOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState<Date | null>(null);
@@ -359,6 +370,29 @@ const SchedulePlanner = () => {
   const [zielwertEditOpen, setZielwertEditOpen]               = useState(false);
   const [zielwertDraft, setZielwertDraft]                     = useState<{ service: string; küche: string; global: string; autoGlobal: boolean }>({ service: '20.0', küche: '20.0', global: '40.0', autoGlobal: true });
   const [legendSidebarOpen, setLegendSidebarOpen]             = useState(true);
+
+  // Unified import: a Mirus «Tägliche Stunden» file handed over from the import drop zone. Switch to the Ist view and
+  // to the month of the file (the reconcile import only writes the shown month), then give the file to the button,
+  // which runs its normal path (plan preview first, nothing written before «Bestätigen»).
+  const [incomingMirus, setIncomingMirus] = useState<File | null>(null);
+  useIncomingImportFiles('mirus-schedule', files => {
+    const file = files[0];
+    if (!file) return;
+    void (async () => {
+      try {
+        const { parseMirusDailyExcel } = await import('@/lib/mirus-parser');
+        const parsed = await parseMirusDailyExcel(file);
+        const dates = (parsed.dateRange.length > 0 ? parsed.dateRange : parsed.entries.map(e => e.date))
+          .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+        const counts = new Map<string, number>();
+        dates.forEach(d => counts.set(d.slice(0, 7), (counts.get(d.slice(0, 7)) ?? 0) + 1));
+        const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+        if (top) setCurrentMonth(new Date(Number(top.slice(0, 4)), Number(top.slice(5, 7)) - 1, 1));
+      } catch { /* the button reports unreadable files itself */ }
+      setScheduleMode('ist');
+      setIncomingMirus(file);
+    })();
+  });
   const [empTypeFilter, setEmpTypeFilter]                     = useState<'vollzeit' | 'teilzeit' | 'stundenlohn' | null>(null);
   const [hintsCollapsed, setHintsCollapsed]                   = useState(false);
   const [lastGlobalError, setLastGlobalError]                 = useState<string | null>(null);
@@ -3685,6 +3719,18 @@ const SchedulePlanner = () => {
                   <Settings className="h-4 w-4" />
                 </Button>
               </Link>
+              {allowedShareDepartments.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5"
+                  title="Dienstplan veröffentlichen und per WhatsApp teilen"
+                  onClick={() => setPublishDialogOpen(true)}
+                >
+                  <Send className="h-4 w-4" />
+                  <span className="hidden sm:inline">Veröffentlichen</span>
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
@@ -4856,6 +4902,8 @@ const SchedulePlanner = () => {
                         setEmployees(prev => prev.map(e =>
                           updates[e.id] ? { ...e, erfassungsart: updates[e.id] } : e));
                       }}
+                      incomingFile={scheduleSource !== 'loading' && !dataLoading ? incomingMirus : null}
+                      onIncomingConsumed={() => setIncomingMirus(null)}
                     />
                   </div>
 
@@ -5538,6 +5586,24 @@ const SchedulePlanner = () => {
           toast.success('Woche erfolgreich kopiert und gespeichert!');
         }}
       />
+
+      {/* Dienstplan veröffentlichen / per WhatsApp teilen */}
+      {allowedShareDepartments.length > 0 && (
+        <PublishScheduleDialog
+          open={publishDialogOpen}
+          onOpenChange={setPublishDialogOpen}
+          tenantId={tenantId}
+          employees={roleScopedEmployees}
+          scheduleData={scheduleData}
+          displayDays={displayDays}
+          plannerMonth={format(currentMonth, 'yyyy-MM')}
+          allowedDepartments={allowedShareDepartments}
+          hasUnsavedChanges={
+            isDirty || !!saveError || (queueSnap?.pendingCount ?? 0) > 0 || (queueSnap?.errorCount ?? 0) > 0
+          }
+          onSaveNow={() => handleSave()}
+        />
+      )}
 
       {/* Print Dialog */}
       <PrintScheduleDialog
